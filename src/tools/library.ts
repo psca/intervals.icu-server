@@ -161,9 +161,20 @@ function belongsToLibrary(item: RecordValue, sourceId: string): boolean {
   return item.athlete_id == null || item.athlete_id === sourceId;
 }
 
-async function getScheduledWorkout(client: IntervalsClient, workoutId: unknown): Promise<RecordValue> {
+async function resolveLibraryOwner(client: IntervalsClient): Promise<string> {
+  if (client.athleteId !== "0") return client.athleteId;
+
+  const athlete = await client.get<RecordValue>("/athlete/0");
+  const owner = calendarAthleteIdSchema.safeParse(athlete?.id);
+  if (!owner.success || !owner.data || owner.data === "0") {
+    throw new Error("Could not resolve the configured athlete 0 to a concrete library owner ID.");
+  }
+  return owner.data;
+}
+
+async function getScheduledWorkout(client: IntervalsClient, workoutId: unknown, sourceOwnerId: string): Promise<RecordValue> {
   const workout = await client.get<RecordValue>(`/athlete/${client.athleteId}/workouts/${workoutId}`);
-  if (!belongsToLibrary(workout, client.athleteId)) {
+  if (!belongsToLibrary(workout, sourceOwnerId)) {
     throw new Error(`Workout ${workoutId} does not belong to the configured athlete's library.`);
   }
   return workout;
@@ -884,8 +895,9 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
           }
 
           // Fetch full workouts before any write
+          const sourceOwnerId = await resolveLibraryOwner(client);
           const fetchedWorkouts = await Promise.all(
-            workouts.map((w) => getScheduledWorkout(client, w.workout_id))
+            workouts.map((w) => getScheduledWorkout(client, w.workout_id, sourceOwnerId))
           );
 
           sourceWorkoutIds = workouts.map((w) => w.workout_id);
@@ -909,8 +921,9 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
           }
 
           // Resolve container and verify PLAN type
+          const sourceOwnerId = await resolveLibraryOwner(client);
           const container = await findContainer(client, plan_id);
-          if (!belongsToLibrary(container, client.athleteId)) {
+          if (!belongsToLibrary(container, sourceOwnerId)) {
             throw new Error(`Plan ${plan_id} does not belong to the configured athlete's library.`);
           }
           if (container.type !== "PLAN") {
@@ -920,7 +933,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
           // Retrieve workouts list
           const allWorkouts = await client.get<RecordValue[]>(`/athlete/${client.athleteId}/workouts`);
           const planWorkouts = (allWorkouts ?? []).filter(
-            (w) => belongsToLibrary(w, client.athleteId) && w.folder_id === plan_id
+            (w) => belongsToLibrary(w, sourceOwnerId) && w.folder_id === plan_id
           );
 
           if (planWorkouts.length === 0) {
@@ -953,7 +966,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
 
           // Fetch full workouts
           const fetchedWorkouts = await Promise.all(
-            planWorkouts.map((w) => getScheduledWorkout(client, w.id))
+            planWorkouts.map((w) => getScheduledWorkout(client, w.id, sourceOwnerId))
           );
 
           sourceWorkoutIds = planWorkouts.map((w) => w.id as number);
@@ -962,7 +975,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
               w,
               calculatedTimestamps[idx],
               { calendar_id },
-              { athlete_id: client.athleteId, folder_id: plan_id }
+              { athlete_id: sourceOwnerId, folder_id: plan_id }
             )
           );
         } else {

@@ -1291,6 +1291,83 @@ describe("schedule_library helpers", () => {
 describe("schedule_library", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("resolves library ownership for the configured 0 alias and keeps the default destination", async () => {
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/v1/athlete/0") return Promise.resolve(Response.json({ id: "i123" }));
+      if (path === "/api/v1/athlete/0/workouts/11") return Promise.resolve(Response.json(workoutRaw));
+      if (init.method === "POST") return Promise.resolve(Response.json([{ id: 301 }]));
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = makeServer("0");
+
+    const result = await callTool(server, "schedule_library", {
+      mode: "WORKOUTS",
+      workouts: [{ workout_id: 11, start_date_local: "2026-08-31T08:00:00" }],
+    });
+
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/api/v1/athlete/0",
+      "/api/v1/athlete/0/workouts/11",
+      "/api/v1/athlete/0/events/bulk",
+    ]);
+    expect(result.structuredContent.scheduled_count).toBe(1);
+    expect(result.structuredContent).not.toHaveProperty("athlete_id");
+  });
+
+  it.each(["i123", "i456"])("checks PLAN detail ownership against the concrete owner for configured 0 (%s)", async (detailOwner) => {
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/v1/athlete/0") return Promise.resolve(Response.json({ id: "i123" }));
+      if (path === "/api/v1/athlete/0/folders") return Promise.resolve(Response.json([folderPlan]));
+      if (path === "/api/v1/athlete/0/workouts") return Promise.resolve(Response.json([workoutPlan]));
+      if (path === "/api/v1/athlete/0/workouts/201") {
+        return Promise.resolve(Response.json({ ...workoutPlan, athlete_id: detailOwner }));
+      }
+      if (init.method === "POST") return Promise.resolve(Response.json([{ id: 301 }]));
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = makeServer("0");
+
+    const result = await callTool(server, "schedule_library", {
+      athlete_id: "i456", mode: "PLAN", plan_id: 90, start_date: "2026-08-31",
+    });
+
+    const paths = fetchMock.mock.calls.map(([url]) => new URL(url).pathname);
+    expect(paths.slice(0, 4)).toEqual([
+      "/api/v1/athlete/0",
+      "/api/v1/athlete/0/folders",
+      "/api/v1/athlete/0/workouts",
+      "/api/v1/athlete/0/workouts/201",
+    ]);
+    if (detailOwner === "i456") {
+      expect(paths).toHaveLength(4);
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("does not belong");
+    } else {
+      expect(paths.slice(4)).toEqual(["/api/v1/athlete/i456/events/bulk"]);
+      const payload = JSON.parse(String(fetchMock.mock.calls[4][1].body));
+      expect(payload[0].plan_athlete_id).toBe("i123");
+      expect(result.structuredContent.athlete_id).toBe("i456");
+    }
+  });
+
+  it.each([
+    { mode: "WORKOUTS", workouts: [{ workout_id: 11, start_date_local: "2026-08-31T08:00:00Z" }] },
+    { mode: "PLAN", plan_id: 90, start_date: "2026-02-30" },
+  ])("rejects invalid $mode input before resolving the configured 0 alias", async (input) => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json({ id: "i123" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = makeServer("0");
+
+    const result = await callTool(server, "schedule_library", input);
+
+    expect(result.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("keeps the configured library as the source of a plan scheduled to another athlete", async () => {
     const fetchMock = vi.fn((url: string, init: RequestInit) => {
       const path = new URL(url).pathname;
@@ -1319,24 +1396,27 @@ describe("schedule_library", () => {
     expect(result.structuredContent.athlete_id).toBe("i456");
   });
 
-  it("rejects a workout explicitly owned by the destination athlete", async () => {
+  it.each([
+    { source: "i123", owner: "i456" },
+    { source: "123", owner: "i123" },
+  ])("rejects an explicit workout owner $owner that differs from the configured ID $source", async ({ source, owner }) => {
     const fetchMock = vi.fn((_url: string, init: RequestInit) => Promise.resolve(
-      init.method === "POST" ? Response.json([{ id: 301 }]) : Response.json({ ...workoutRaw, athlete_id: "i456" }),
+      init.method === "POST" ? Response.json([{ id: 301 }]) : Response.json({ ...workoutRaw, athlete_id: owner }),
     ));
     vi.stubGlobal("fetch", fetchMock);
-    const { server } = makeServer("i123");
+    const { server } = makeServer(source);
 
     const result = await callTool(server, "schedule_library", {
-      athlete_id: "i456",
+      athlete_id: owner,
       mode: "WORKOUTS",
       workouts: [{ workout_id: 11, start_date_local: "2026-08-31T08:00:00" }],
     });
 
     expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-      "/api/v1/athlete/i123/workouts/11",
+      `/api/v1/athlete/${source}/workouts/11`,
     ]);
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("i456");
+    expect(result.content[0].text).toContain(owner);
   });
 
   describe("WORKOUTS mode", () => {
