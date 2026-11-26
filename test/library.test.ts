@@ -1368,33 +1368,62 @@ describe("schedule_library", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("keeps the configured library as the source of a plan scheduled to another athlete", async () => {
-    const fetchMock = vi.fn((url: string, init: RequestInit) => {
-      const path = new URL(url).pathname;
-      if (path === "/api/v1/athlete/i123/folders") return Promise.resolve(Response.json([folderPlan]));
-      if (path === "/api/v1/athlete/i123/workouts") return Promise.resolve(Response.json([workoutPlan]));
-      if (path === "/api/v1/athlete/i123/workouts/201") return Promise.resolve(Response.json(workoutPlan));
-      if (init.method === "POST") return Promise.resolve(Response.json([{ id: 301 }]));
-      throw new Error(`Unexpected path: ${path}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const { server } = makeServer("i123");
+  const crossAthleteScheduling = [
+    {
+      mode: "WORKOUTS",
+      input: { workouts: [{ workout_id: 11, start_date_local: "2026-08-31T08:00:00", calendar_id: 7 }] },
+      sourceReads: [["/workouts/11", workoutRaw]],
+      payload: { calendar_id: 7 },
+    },
+    {
+      mode: "PLAN",
+      input: { plan_id: 90, start_date: "2026-08-31", calendar_id: 7 },
+      sourceReads: [["/folders", [folderPlan]], ["/workouts", [workoutPlan]], ["/workouts/201", workoutPlan]],
+      payload: { plan_athlete_id: "123", calendar_id: 7 },
+    },
+  ] as const;
 
-    const result = await callTool(server, "schedule_library", {
-      athlete_id: "i456", mode: "PLAN", plan_id: 90, start_date: "2026-08-31", calendar_id: 7,
-    });
+  it.each(crossAthleteScheduling.flatMap(scenario => [200, 403, 404].map(status => ({ ...scenario, status }))))(
+    "reads the configured library and writes to the destination in $mode mode with bulk status $status",
+    async ({ mode, input, sourceReads, payload, status }) => {
+      const source = "/api/v1/athlete/123";
+      const destination = "/api/v1/athlete/i456";
+      const fetchMock = vi.fn((url: string, init: RequestInit) => {
+        const path = new URL(url).pathname;
+        if (init.method === "POST") {
+          return Promise.resolve(status === 200
+            ? Response.json([{ id: 301 }])
+            : new Response("Cannot schedule on this calendar", { status }));
+        }
+        const read = sourceReads.find(([suffix]) => path === source + suffix);
+        if (!read) throw new Error(`Unexpected path: ${path}`);
+        const body = Array.isArray(read[1])
+          ? read[1].map(item => ({ ...item, athlete_id: "123" }))
+          : { ...read[1], athlete_id: "123" };
+        return Promise.resolve(Response.json(body));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const { server } = makeServer("123");
 
-    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-      "/api/v1/athlete/i123/folders",
-      "/api/v1/athlete/i123/workouts",
-      "/api/v1/athlete/i123/workouts/201",
-      "/api/v1/athlete/i456/events/bulk",
-    ]);
-    const payload = JSON.parse(String(fetchMock.mock.calls[3][1].body));
-    expect(payload[0]).toMatchObject({ plan_athlete_id: "i123", calendar_id: 7 });
-    expect(payload[0]).not.toHaveProperty("athlete_id");
-    expect(result.structuredContent.athlete_id).toBe("i456");
-  });
+      const result = await callTool(server, "schedule_library", { athlete_id: "i456", mode, ...input });
+
+      expect(fetchMock.mock.calls.map(([url, init]) => [init.method ?? "GET", new URL(url).pathname])).toEqual([
+        ...sourceReads.map(([path]) => ["GET", source + path]),
+        ["POST", `${destination}/events/bulk`],
+      ]);
+      const [event] = JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1].body));
+      expect(event).toMatchObject(payload);
+      expect(event).not.toHaveProperty("athlete_id");
+      if (status === 200) {
+        expect(result.structuredContent).toMatchObject({ athlete_id: "i456", scheduled_count: 1 });
+      } else {
+        expect(result.isError).toBe(true);
+        expect(result.content[0].text).toContain("outcome is unknown");
+        expect(result.content[0].text).toContain(String(status));
+        expect(result.content[0].text).toContain("i456");
+      }
+    },
+  );
 
   it.each([
     { source: "i123", owner: "i456" },
@@ -1412,8 +1441,8 @@ describe("schedule_library", () => {
       workouts: [{ workout_id: 11, start_date_local: "2026-08-31T08:00:00" }],
     });
 
-    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-      `/api/v1/athlete/${source}/workouts/11`,
+    expect(fetchMock.mock.calls.map(([url, init]) => [init.method ?? "GET", new URL(url).pathname])).toEqual([
+      ["GET", `/api/v1/athlete/${source}/workouts/11`],
     ]);
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain(owner);
@@ -1725,26 +1754,23 @@ describe("schedule_library", () => {
       expect(result.structuredContent.scheduled_count).toBe(3);
     });
 
-    it("rejects a FOLDER passed as a plan before POST", async () => {
-      let postCalled = false;
-      vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-        if (init?.method === "POST") postCalled = true;
-        if (url.includes("/folders")) {
-          return Promise.resolve({ ok: true, json: () => Promise.resolve([folderBikeSweet]), text: () => Promise.resolve("") });
-        }
-        return Promise.resolve({ ok: true, json: () => Promise.resolve([]), text: () => Promise.resolve("") });
-      }));
-
+    it("rejects a FOLDER passed as a plan before writing to the selected calendar", async () => {
+      const fetchMock = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(Response.json([folderBikeSweet])));
+      vi.stubGlobal("fetch", fetchMock);
       const { server } = makeServer("i123");
+
       const result = await callTool(server, "schedule_library", {
+        athlete_id: "i456",
         mode: "PLAN",
-        plan_id: 50, // FOLDER, not PLAN
+        plan_id: 50,
         start_date: "2026-08-31",
       });
 
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toMatch(/FOLDER.*PLAN/i);
-      expect(postCalled).toBe(false);
+      expect(fetchMock.mock.calls.map(([url, init]) => [init.method ?? "GET", new URL(url).pathname])).toEqual([
+        ["GET", "/api/v1/athlete/i123/folders"],
+      ]);
     });
 
     it("rejects a plan workout with missing/negative day before POST", async () => {

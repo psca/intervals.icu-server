@@ -809,7 +809,8 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
     "schedule_library",
     {
       description:
-        "Schedule workouts or a complete plan from the configured athlete's private library onto the destination athlete's calendar. " +
+        "Schedule workouts or a complete plan from the configured athlete's private library onto a calendar. " +
+        "Omit athlete_id to use the configured calendar or supply an athlete ID your API key can access. " +
         "Supports two modes:\n" +
         "- WORKOUTS: schedule up to 100 individual library workouts by ID with destination-local timestamps " +
         "(YYYY-MM-DDTHH:mm:ss). Supports per-workout name and calendar overrides.\n" +

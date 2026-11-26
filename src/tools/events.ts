@@ -6,6 +6,8 @@ import { errorResult, textResult, type ToolTextResult } from "./result.js";
 
 type EventRecord = Record<string, unknown>;
 
+const calendarTargetDescription = "Omit athlete_id to use the configured calendar or supply an athlete ID your API key can access.";
+
 const eventObjectSchema = z.record(z.string(), z.unknown());
 
 const targetMetricSchema = z.enum(["AUTO", "POWER", "HR", "PACE"]);
@@ -69,7 +71,7 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
   server.registerTool(
     "get_events",
     {
-      description: "Get planned events/workouts for the athlete",
+      description: `Get planned events and workouts by date range. ${calendarTargetDescription}`,
       inputSchema: {
         athlete_id: calendarAthleteIdSchema,
         start_date: z.string().optional().describe("Start date YYYY-MM-DD (default: today)"),
@@ -97,7 +99,7 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
   server.registerTool(
     "get_event_by_id",
     {
-      description: "Get detailed information for a specific planned event",
+      description: `Get detailed information for a specific planned event. ${calendarTargetDescription}`,
       inputSchema: {
         athlete_id: calendarAthleteIdSchema,
         event_id: z.string().describe("The Intervals.icu event ID"),
@@ -118,7 +120,7 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
   server.registerTool(
     "delete_event",
     {
-      description: "Delete a single planned event. Permanent — confirm with athlete before calling.",
+      description: `Permanently delete one planned event. Confirm with the athlete before calling. ${calendarTargetDescription}`,
       inputSchema: {
         athlete_id: calendarAthleteIdSchema,
         event_id: z.string().describe("The Intervals.icu event ID to delete"),
@@ -140,7 +142,7 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
   server.registerTool(
     "delete_events_by_date_range",
     {
-      description: "Delete all planned events in a date range. Permanent.",
+      description: `Permanently delete all planned events in a date range. ${calendarTargetDescription}`,
       inputSchema: {
         athlete_id: calendarAthleteIdSchema,
         start_date: z.string().describe("Start date YYYY-MM-DD"),
@@ -191,7 +193,10 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
   server.registerTool(
     "add_or_update_event",
     {
-      description: "Create or update a planned workout event. Use description for workout steps — the server parses it into structured steps and computes training load. workout_doc is a server-generated field returned on reads; avoid sending it on writes.",
+      description:
+        `Create or update a planned workout event. ${calendarTargetDescription} ` +
+        "Use description for workout steps. The server parses it into structured steps and computes training load. " +
+        "Reads return server-generated workout_doc. Use description on writes.",
       inputSchema: {
         athlete_id: calendarAthleteIdSchema,
         name: z.string().describe("Event name (e.g. 'Easy Run', 'Threshold Ride')"),

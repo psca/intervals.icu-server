@@ -41,27 +41,29 @@ function successfulEventFetch(capture: (body: Record<string, unknown>) => void) 
 describe("event tools", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each([
+  it.each(([
     ["get_events", {}, "GET", "/events", [], { events: [], count: 0 }],
     ["get_event_by_id", { event_id: "e1" }, "GET", "/events/e1", { id: "e1" }, { event: { id: "e1" } }],
     ["delete_event", { event_id: "e1" }, "DELETE", "/events/e1", undefined, { event_id: "e1", deleted: true }],
     ["add_or_update_event", { name: "Ride", type: "Ride" }, "POST", "/events", { id: "e1" }, { action: "created", event: { id: "e1" } }],
     ["add_or_update_event", { event_id: "e1", name: "Ride", type: "Ride" }, "PUT", "/events/e1", { id: "e1" }, { action: "updated", event: { id: "e1" } }],
-  ])("routes %s to the specified calendar with %j", async (tool, input, method, path, response, output) => {
+  ] as const).flatMap(([tool, input, method, path, response, output]) => {
+    return [undefined, "456"].map(athleteId => ({ tool, input, method, path, response, output, athleteId }));
+  }))("routes $tool ($method) with athlete_id $athleteId", async ({ tool, input, method, path, response, output, athleteId }) => {
     const fetchMock = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(
       response === undefined ? new Response(null, { status: 204 }) : Response.json(response),
     ));
     vi.stubGlobal("fetch", fetchMock);
     const server = await createStdioServer("test-key", "i123");
 
-    const result = await callTool(server, tool, { ...input, athlete_id: "i456" });
+    const result = await callTool(server, tool, athleteId === undefined ? input : { ...input, athlete_id: athleteId });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, request] = fetchMock.mock.calls[0];
-    expect(new URL(url).pathname).toBe(`/api/v1/athlete/i456${path}`);
+    expect(new URL(url).pathname).toBe(`/api/v1/athlete/${athleteId ?? "i123"}${path}`);
     expect(request.method ?? "GET").toBe(method);
     if (request.body) expect(JSON.parse(String(request.body))).not.toHaveProperty("athlete_id");
-    expect(result.structuredContent).toEqual({ ...output, athlete_id: "i456" });
+    expect(result.structuredContent).toEqual(athleteId === undefined ? output : { ...output, athlete_id: athleteId });
     expectTextToMirrorStructuredContent(result as never);
   });
 
@@ -78,9 +80,9 @@ describe("event tools", () => {
       athlete_id: "i456", start_date: "2026-06-01", end_date: "2026-06-07",
     });
 
-    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
-      "/api/v1/athlete/i456/events",
-      "/api/v1/athlete/i456/events/101",
+    expect(fetchMock.mock.calls.map(([url, request]) => [request.method ?? "GET", new URL(url).pathname])).toEqual([
+      ["GET", "/api/v1/athlete/i456/events"],
+      ["DELETE", "/api/v1/athlete/i456/events/101"],
     ]);
     expect(result.structuredContent).toEqual({
       athlete_id: "i456",
@@ -260,65 +262,86 @@ describe("event tools", () => {
     expect(result.structuredContent.events[0].id).toBe("e1");
   });
 
-  it("reports zero deleted when no events in range", async () => {
-    let callCount = 0;
-    vi.stubGlobal("fetch", vi.fn().mockImplementation((url: string) => {
-      callCount++;
-      // First call: GET events list
-      if (callCount === 1) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([]),
-          text: () => Promise.resolve("[]"),
-        });
-      }
-      return Promise.resolve({ ok: true, text: () => Promise.resolve("") });
-    }));
+  const range = { start_date: "2025-01-01", end_date: "2025-01-31" };
 
+  it.each([undefined, "i456"])("reports an empty calendar without issuing a delete (athlete_id %s)", async (athleteId) => {
+    const fetchMock = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(Response.json([])));
+    vi.stubGlobal("fetch", fetchMock);
     const server = await createStdioServer("test-key", "i123");
-    const result = await callTool(server, "delete_events_by_date_range", { start_date: "2025-01-01", end_date: "2025-01-31" });
 
+    const result = await callTool(server, "delete_events_by_date_range", {
+      ...range,
+      ...(athleteId === undefined ? {} : { athlete_id: athleteId }),
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(request.method ?? "GET").toBe("GET");
+    expect(new URL(url).pathname).toBe(`/api/v1/athlete/${athleteId ?? "i123"}/events`);
+    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({ oldest: range.start_date, newest: range.end_date });
+    expect(result.structuredContent).toEqual({
+      ...(athleteId === undefined ? {} : { athlete_id: athleteId }),
+      deleted_count: 0,
+      failed_event_ids: [],
+      truncation_warning: null,
+    });
     expectTextToMirrorStructuredContent(result as never);
-    expect(result.structuredContent.deleted_count).toBe(0);
-    expect(result.structuredContent.failed_event_ids).toEqual([]);
   });
 
-  it("reports partial failure correctly", async () => {
-    let callCount = 0;
-    vi.stubGlobal("fetch", vi.fn().mockImplementation(() => {
-      callCount++;
-      // First call: GET events list — returns 3 events
-      if (callCount === 1) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve([
-            { id: "e1" }, { id: "e2" }, { id: "e3" },
-          ]),
-          text: () => Promise.resolve(""),
-        });
-      }
-      // DELETE calls: e1 and e3 succeed, e2 fails
-      if (callCount === 3) {
-        // Second DELETE (e2) fails
-        return Promise.resolve({
-          ok: false,
-          status: 500,
-          text: () => Promise.resolve("Internal error"),
-        });
-      }
-      // Other DELETEs succeed
-      return Promise.resolve({
-        ok: true,
-        text: () => Promise.resolve(""),
-      });
-    }));
-
+  it.each([undefined, "i456"])("reports partial failure for deletes on the same calendar (athlete_id %s)", async (athleteId) => {
+    const fetchMock = vi.fn((url: string, request: RequestInit) => {
+      if (request.method !== "DELETE") return Promise.resolve(Response.json([{ id: 101 }, { id: 102 }, { id: 103 }]));
+      return Promise.resolve(new URL(url).pathname.endsWith("/102")
+        ? new Response("Cannot delete event", { status: 403 })
+        : new Response(null, { status: 204 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
     const server = await createStdioServer("test-key", "i123");
-    const result = await callTool(server, "delete_events_by_date_range", { start_date: "2025-01-01", end_date: "2025-01-31" });
 
+    const result = await callTool(server, "delete_events_by_date_range", {
+      ...range,
+      ...(athleteId === undefined ? {} : { athlete_id: athleteId }),
+    });
+
+    const calendar = `/api/v1/athlete/${athleteId ?? "i123"}/events`;
+    expect(fetchMock.mock.calls.map(([url, request]) => [request.method ?? "GET", new URL(url).pathname])).toEqual([
+      ["GET", calendar],
+      ["DELETE", `${calendar}/101`],
+      ["DELETE", `${calendar}/102`],
+      ["DELETE", `${calendar}/103`],
+    ]);
+    expect(result.structuredContent).toEqual({
+      ...(athleteId === undefined ? {} : { athlete_id: athleteId }),
+      deleted_count: 2,
+      failed_event_ids: ["102"],
+      truncation_warning: null,
+    });
     expectTextToMirrorStructuredContent(result as never);
-    expect(result.structuredContent.deleted_count).toBe(2);
-    expect(result.structuredContent.failed_event_ids).toEqual(["e2"]);
+  });
+
+  it.each(([
+    ["get_events", range, "GET", "/events"],
+    ["get_event_by_id", { event_id: "101" }, "GET", "/events/101"],
+    ["add_or_update_event", { name: "Ride", type: "Ride" }, "POST", "/events"],
+    ["add_or_update_event", { event_id: "101", name: "Ride", type: "Ride" }, "PUT", "/events/101"],
+    ["delete_event", { event_id: "101" }, "DELETE", "/events/101"],
+    ["delete_events_by_date_range", range, "GET", "/events"],
+  ] as const).flatMap(([tool, input, method, path]) => {
+    return [403, 404].map(status => ({ tool, input, method, path, status }));
+  }))("returns $status for $tool ($method) without falling back", async ({ tool, input, method, path, status }) => {
+    const fetchMock = vi.fn((_url: string, _request: RequestInit) => Promise.resolve(new Response("Upstream error", { status })));
+    vi.stubGlobal("fetch", fetchMock);
+    const server = await createStdioServer("test-key", "i123");
+
+    const result = await callTool(server, tool, { ...input, athlete_id: "i456" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(request.method ?? "GET").toBe(method);
+    expect(new URL(url).pathname).toBe(`/api/v1/athlete/i456${path}`);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain(String(status));
+    expect(result.content[0].text).toContain("i456");
   });
 
   it("reports all failures when every delete fails", async () => {
