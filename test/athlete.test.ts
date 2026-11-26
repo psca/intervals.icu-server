@@ -288,14 +288,14 @@ describe("registerAthleteTools", () => {
       expectTextToMirrorStructuredContent(result as never);
       expect((result as { structuredContent: unknown }).structuredContent).toEqual({
         athletes: [
-          { id: "i123", name: "Coach Self", timezone: "Asia/Singapore", is_self: true, permission: "WRITE", tags: [] },
-          { id: "i456", name: "Alex Runner", timezone: "Europe/London", is_self: false, permission: "WRITE", tags: ["triathlon"] },
-          { id: "i789", name: "Sam Swimmer", timezone: null, is_self: false, permission: "READ", tags: [] },
+          { id: "i123", name: "Coach Self", is_self: true },
+          { id: "i456", name: "Alex Runner", is_self: false },
+          { id: "i789", name: "Sam Swimmer", is_self: false },
         ],
         count: 3,
       });
       const text = (result as { content: { text: string }[] }).content[0]?.text ?? "";
-      expect(text).not.toMatch(/secret|example\.com|"city"|"email"|icu_api_key/);
+      expect(text).not.toMatch(/secret|example\.com|"city"|"email"|icu_api_key|timezone|permission|triathlon/);
     });
 
     it("filters by case-insensitive name substring", async () => {
