@@ -210,9 +210,10 @@ identify the selected athlete.
 Successful explicit calls return the selected `athlete_id`, even when the
 calendar is empty.
 
-To find IDs, call `list_athletes`. It returns only each accessible athlete's
-`id`, `name`, and `is_self`, and accepts an optional `name_contains` filter.
-Other profile fields (including email and API key) are never returned. A followed athlete may not allow
+To find IDs, call `list_athletes`. It returns each accessible athlete's `id`,
+`name`, `timezone`, `is_self`, raw Intervals.icu `permission`, and `tags`, and
+accepts an optional `name_contains` filter. Other profile fields (including
+email and API key) are never returned. A followed athlete may not allow
 calendar writes.
 
 ```json

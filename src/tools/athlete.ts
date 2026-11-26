@@ -217,7 +217,10 @@ const ATHLETE_ID_PATTERN = /^i?[0-9]+$/;
 const accessibleAthleteSchema = z.object({
   id: z.string(),
   name: z.string().nullable(),
+  timezone: z.string().nullable(),
   is_self: z.boolean(),
+  permission: z.string().nullable(),
+  tags: z.array(z.string()),
 });
 
 type AccessibleAthlete = z.infer<typeof accessibleAthleteSchema>;
@@ -238,8 +241,11 @@ function toAccessibleAthlete(record: unknown, selfId: string): AccessibleAthlete
   return {
     id,
     name,
+    timezone: typeof athlete.timezone === "string" && athlete.timezone ? athlete.timezone : null,
     // Exact match: bare and i-prefixed IDs can identify different athletes.
     is_self: id === selfId,
+    permission: typeof athlete.icu_permission === "string" && athlete.icu_permission ? athlete.icu_permission : null,
+    tags: Array.isArray(athlete.icu_tags) ? athlete.icu_tags.filter((t): t is string => typeof t === "string") : [],
   };
 }
 
@@ -257,7 +263,7 @@ export function registerAthleteTools(server: McpServer, client: IntervalsClient)
         "List the athletes this API key can access, including the configured athlete (is_self) and athletes the user coaches or follows. " +
         "Call this to find the athlete_id for calendar tools (get_events, get_event_by_id, add_or_update_event, delete_event, " +
         "delete_events_by_date_range, schedule_library) when working on another athlete's calendar. Pass id exactly as returned. " +
-        "A followed (not coached) athlete may not allow calendar writes.",
+        "permission is the raw Intervals.icu access level; a followed athlete may not allow calendar writes.",
       inputSchema: {
         name_contains: z.string().optional().describe("Optional case-insensitive substring to match against athlete names"),
       },
