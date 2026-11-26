@@ -197,6 +197,40 @@ duration edit is checked against the current counterpart; provide both durations
 if the existing counterpart is missing or invalid. Failed writes require
 inspection before retrying. Planned workouts use `add_or_update_event`.
 
+### Calendar athlete targeting
+
+`get_events`, `get_event_by_id`, `add_or_update_event`, `delete_event`,
+`delete_events_by_date_range`, and `schedule_library` accept an optional
+`athlete_id`. Omit it to use the configured calendar. To select another
+calendar for one call, copy its exact athlete ID, including any `i` prefix.
+Bare and prefixed IDs may refer to different athletes. Intervals.icu checks
+access using your configured API key. Access and missing-calendar errors
+identify the selected athlete.
+Successful explicit calls return the selected `athlete_id`, even when the
+calendar is empty.
+
+Read the same week from the configured calendar and a coached athlete's calendar
+by calling `get_events` twice.
+
+```json
+{
+  "name": "get_events",
+  "arguments": { "start_date": "2026-06-01", "end_date": "2026-06-07" }
+}
+```
+
+```json
+{
+  "name": "get_events",
+  "arguments": { "start_date": "2026-06-01", "end_date": "2026-06-07", "athlete_id": "i12345" }
+}
+```
+
+Use event IDs from the selected calendar. When setting `start_date_local` or
+`calendar_id`, use the destination athlete's Intervals.icu timezone and
+calendar ID. For `schedule_library`, workout and plan IDs always refer to the
+configured athlete's private library.
+
 ### Workout Library semantics
 
 - **Scope:** The tools use the authenticated athlete's private library endpoints. Records with an explicit mismatched `athlete_id` are excluded; records with an omitted `athlete_id` are accepted as owned results from those endpoints. Shared or community library discovery remains out of scope.
