@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IntervalsClient } from "../client.js";
+import { calendarAthleteIdSchema, resolveCalendarAthleteId } from "../utils.js";
 import { errorResult, textResult, type ToolTextResult } from "./result.js";
 
 type EventRecord = Record<string, unknown>;
@@ -41,14 +42,27 @@ function stripUndefinedFields(value: EventRecord): EventRecord {
 }
 
 async function withEventToolResult(
+  client: IntervalsClient,
+  athleteId: string | undefined,
   errorLabel: string,
-  fn: () => Promise<ToolTextResult>,
+  fn: (eventsPath: string) => Promise<EventRecord>,
 ): Promise<ToolTextResult> {
+  const targetId = resolveCalendarAthleteId(client, athleteId);
   try {
-    return await fn();
+    const result = await fn(`/athlete/${targetId}/events`);
+    return textResult(athleteId === undefined ? result : { ...result, athlete_id: targetId });
   } catch (error) {
-    return errorResult(errorLabel, error);
+    return errorResult(athleteId === undefined ? errorLabel : `${errorLabel} for athlete ${targetId}`, error);
   }
+}
+
+function eventPath(eventsPath: string, eventId: unknown): string {
+  const segment = typeof eventId === "number" && Number.isSafeInteger(eventId) ? String(eventId) : eventId;
+  if (typeof segment !== "string" || !segment || /[^A-Za-z0-9._~-]/.test(segment)
+      || segment === "." || segment === ".." || segment === "bulk-delete") {
+    throw new Error("Invalid event_id. Expected a single event ID.");
+  }
+  return `${eventsPath}/${segment}`;
 }
 
 export function registerEventTools(server: McpServer, client: IntervalsClient): void {
@@ -57,26 +71,25 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
     {
       description: "Get planned events/workouts for the athlete",
       inputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         start_date: z.string().optional().describe("Start date YYYY-MM-DD (default: today)"),
         end_date: z.string().optional().describe("End date YYYY-MM-DD (default: 30 days from today)"),
       },
       outputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         events: z.array(eventObjectSchema),
         count: z.number().int(),
       },
     },
-    async ({ start_date, end_date }) => {
+    async ({ athlete_id, start_date, end_date }) => {
       const today = new Date().toISOString().slice(0, 10);
       const future = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
-      return withEventToolResult("fetching events", async () => {
-        const events = await client.get<EventRecord[]>(
-          `/athlete/${client.athleteId}/events`,
-          { oldest: start_date ?? today, newest: end_date ?? future }
-        );
-        if (!events?.length) {
-          return textResult({ events: [], count: 0 });
-        }
-        return textResult({ events, count: events.length });
+      return withEventToolResult(client, athlete_id, "fetching events", async (eventsPath) => {
+        const events = await client.get<EventRecord[]>(eventsPath, {
+          oldest: start_date ?? today, newest: end_date ?? future,
+        });
+        if (!events?.length) return { events: [], count: 0 };
+        return { events, count: events.length };
       });
     }
   );
@@ -86,18 +99,18 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
     {
       description: "Get detailed information for a specific planned event",
       inputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         event_id: z.string().describe("The Intervals.icu event ID"),
       },
       outputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         event: eventObjectSchema,
       },
     },
-    async ({ event_id }) => {
-      return withEventToolResult("fetching event", async () => {
-        const event = await client.get<EventRecord>(
-          `/athlete/${client.athleteId}/events/${event_id}`
-        );
-        return textResult({ event });
+    async ({ athlete_id, event_id }) => {
+      return withEventToolResult(client, athlete_id, "fetching event", async (eventsPath) => {
+        const event = await client.get<EventRecord>(eventPath(eventsPath, event_id));
+        return { event };
       });
     }
   );
@@ -107,17 +120,19 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
     {
       description: "Delete a single planned event. Permanent — confirm with athlete before calling.",
       inputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         event_id: z.string().describe("The Intervals.icu event ID to delete"),
       },
       outputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         event_id: z.string(),
         deleted: z.boolean(),
       },
     },
-    async ({ event_id }) => {
-      return withEventToolResult("deleting event", async () => {
-        await client.delete(`/athlete/${client.athleteId}/events/${event_id}`);
-        return textResult({ event_id, deleted: true });
+    async ({ athlete_id, event_id }) => {
+      return withEventToolResult(client, athlete_id, "deleting event", async (eventsPath) => {
+        await client.delete(eventPath(eventsPath, event_id));
+        return { event_id, deleted: true };
       });
     }
   );
@@ -127,27 +142,24 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
     {
       description: "Delete all planned events in a date range. Permanent.",
       inputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         start_date: z.string().describe("Start date YYYY-MM-DD"),
         end_date: z.string().describe("End date YYYY-MM-DD"),
       },
       outputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         deleted_count: z.number().int(),
         failed_event_ids: z.array(z.string()),
         truncation_warning: z.string().nullable(),
       },
     },
-    async ({ start_date, end_date }) => {
-      return withEventToolResult("deleting events", async () => {
-        const events = await client.get<EventRecord[]>(
-          `/athlete/${client.athleteId}/events`,
-          { oldest: start_date, newest: end_date }
-        );
+    async ({ athlete_id, start_date, end_date }) => {
+      return withEventToolResult(client, athlete_id, "deleting events", async (eventsPath) => {
+        const events = await client.get<EventRecord[]>(eventsPath, {
+          oldest: start_date, newest: end_date,
+        });
         if (!events?.length) {
-          return textResult({
-            deleted_count: 0,
-            failed_event_ids: [],
-            truncation_warning: null,
-          });
+          return { deleted_count: 0, failed_event_ids: [], truncation_warning: null };
         }
 
         const truncationBoundaries = [100, 200, 500, 1000];
@@ -158,19 +170,20 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
         let deleted = 0;
         const failed: string[] = [];
         await Promise.all(events.map(async event => {
+          const eventId = event?.id;
           try {
-            await client.delete(`/athlete/${client.athleteId}/events/${event.id}`);
+            await client.delete(eventPath(eventsPath, eventId));
             deleted++;
           } catch {
-            failed.push(String(event.id));
+            failed.push(String(eventId));
           }
         }));
 
-        return textResult({
+        return {
           deleted_count: deleted,
           failed_event_ids: failed,
           truncation_warning: truncationWarning,
-        });
+        };
       });
     }
   );
@@ -180,13 +193,14 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
     {
       description: "Create or update a planned workout event. Use description for workout steps — the server parses it into structured steps and computes training load. workout_doc is a server-generated field returned on reads; avoid sending it on writes.",
       inputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         name: z.string().describe("Event name (e.g. 'Easy Run', 'Threshold Ride')"),
         type: z.string().optional().describe("Sport type, e.g. Run, Ride, VirtualRide, Swim, WeightTraining"),
         workout_type: z.string().optional().describe("Legacy alias for type. Preserved for backwards compatibility."),
         category: z.string().optional().describe("Event category, e.g. WORKOUT, RACE_A, RACE_B, RACE_C, NOTE. Defaults to WORKOUT."),
         start_date: z.string().optional().describe("Date YYYY-MM-DD (default: today)"),
         start_date_local: localTimestampSchema.optional().describe(
-          "Athlete-local start time YYYY-MM-DDTHH:mm:ss in the timezone configured in Intervals.icu; do not append Z or an offset"
+          "Start time YYYY-MM-DDTHH:mm:ss in the destination athlete's Intervals.icu timezone, without Z or an offset"
         ),
         event_id: z.string().optional().describe("Provide to update an existing event"),
         moving_time: z.number().int().optional().describe("Expected duration in seconds"),
@@ -218,7 +232,7 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
         max_training_time: z.number().int().optional().describe("Maximum available training time in seconds"),
         can_train_sports: z.array(z.string()).optional().describe("Sports the athlete can train on this day"),
         external_id: z.string().optional().describe("External identifier"),
-        calendar_id: z.number().int().optional().describe("Target calendar ID"),
+        calendar_id: z.number().int().optional().describe("Calendar ID for the destination athlete"),
         workout_doc: z.object({
           description: z.string().optional(),
           steps: z.array(z.record(z.string(), z.unknown())).optional(),
@@ -228,11 +242,13 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
         ),
       },
       outputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         action: z.enum(["created", "updated"]),
         event: eventObjectSchema,
       },
     },
     async ({
+      athlete_id,
       name,
       type,
       workout_type,
@@ -267,14 +283,14 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
       calendar_id,
       workout_doc,
     }) => {
-      return withEventToolResult("saving event", async () => {
+      return withEventToolResult(client, athlete_id, "saving event", async (eventsPath) => {
         const resolvedType = type ?? workout_type;
         if (!resolvedType) {
           throw new Error("Either 'type' or legacy 'workout_type' is required.");
         }
 
         const eventData = stripUndefinedFields({
-          start_date_local: resolveStartDateLocal(start_date_local, start_date, Boolean(event_id)),
+          start_date_local: resolveStartDateLocal(start_date_local, start_date, event_id !== undefined),
           category: category ?? "WORKOUT",
           name,
           type: resolvedType,
@@ -306,23 +322,21 @@ export function registerEventTools(server: McpServer, client: IntervalsClient): 
           workout_doc,
         });
 
-        if (event_id) {
+        if (event_id !== undefined) {
           const event = await client.put<EventRecord>(
-            `/athlete/${client.athleteId}/events/${event_id}`, eventData
+            eventPath(eventsPath, event_id), eventData
           );
-          return textResult({
+          return {
             action: "updated",
             event,
-          });
+          };
         }
 
-        const event = await client.post<EventRecord>(
-          `/athlete/${client.athleteId}/events`, eventData
-        );
-        return textResult({
+        const event = await client.post<EventRecord>(eventsPath, eventData);
+        return {
           action: "created",
           event,
-        });
+        };
       });
     }
   );

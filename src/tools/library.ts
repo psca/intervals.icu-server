@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { IntervalsClient } from "../client.js";
+import { calendarAthleteIdSchema, resolveCalendarAthleteId } from "../utils.js";
 import { errorResult, textResult } from "./result.js";
 
 // ---------------------------------------------------------------------------
@@ -154,6 +155,18 @@ async function findContainer(client: IntervalsClient, containerId: number): Prom
   const found = (folders ?? []).find((f) => f.id === containerId);
   if (!found) throw new Error(`Container ${containerId} not found.`);
   return found;
+}
+
+function belongsToLibrary(item: RecordValue, sourceId: string): boolean {
+  return item.athlete_id == null || item.athlete_id === sourceId;
+}
+
+async function getScheduledWorkout(client: IntervalsClient, workoutId: unknown): Promise<RecordValue> {
+  const workout = await client.get<RecordValue>(`/athlete/${client.athleteId}/workouts/${workoutId}`);
+  if (!belongsToLibrary(workout, client.athleteId)) {
+    throw new Error(`Workout ${workoutId} does not belong to the configured athlete's library.`);
+  }
+  return workout;
 }
 
 /** Allowlisted fields accepted on any workout write. */
@@ -785,14 +798,15 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
     "schedule_library",
     {
       description:
-        "Schedule workouts or a complete plan from the athlete's private library onto the calendar. " +
+        "Schedule workouts or a complete plan from the configured athlete's private library onto the destination athlete's calendar. " +
         "Supports two modes:\n" +
-        "- WORKOUTS: schedule up to 100 individual library workouts by ID with athlete-local timestamps " +
+        "- WORKOUTS: schedule up to 100 individual library workouts by ID with destination-local timestamps " +
         "(YYYY-MM-DDTHH:mm:ss). Supports per-workout name and calendar overrides.\n" +
         "- PLAN: schedule all workouts in a plan starting from start_date (YYYY-MM-DD). Adds zero-based " +
         "day offsets; saved workout times take precedence over optional default_start_time (fallback: 00:00:00).\n" +
         "Validates all items before performing a single bulk calendar write.",
       inputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         mode: z
           .enum(["WORKOUTS", "PLAN"])
           .describe("Scheduling mode: WORKOUTS for individual workouts, PLAN for a whole plan"),
@@ -802,31 +816,32 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
               workout_id: z.number().int().describe("Library workout ID"),
               start_date_local: z
                 .string()
-                .describe("Athlete-local timestamp YYYY-MM-DDTHH:mm:ss without timezone offset"),
+                .describe("Timestamp YYYY-MM-DDTHH:mm:ss in the destination athlete's timezone without a timezone suffix"),
               name: z.string().optional().describe("Optional name override for the calendar event"),
               calendar_id: z
                 .number()
                 .int()
                 .optional()
-                .describe("Optional destination calendar ID"),
+                .describe("Optional calendar ID for the destination athlete"),
             })
           )
           .optional()
           .describe("WORKOUTS mode only: list of workouts to schedule (1 to 100 items)"),
         plan_id: z.number().int().optional().describe("PLAN mode only: ID of the plan container to schedule"),
-        start_date: z.string().optional().describe("PLAN mode only: plan start date YYYY-MM-DD"),
+        start_date: z.string().optional().describe("PLAN mode only: plan start date YYYY-MM-DD in the destination athlete's timezone"),
         start_date_local: z.string().optional().describe("PLAN mode alias for start_date"),
         default_start_time: z
           .string()
           .optional()
-          .describe("PLAN mode only: default start time HH:mm or HH:mm:ss (fallback: 00:00:00)"),
+          .describe("PLAN mode only: default start time HH:mm or HH:mm:ss in the destination athlete's timezone (fallback: 00:00:00)"),
         calendar_id: z
           .number()
           .int()
           .optional()
-          .describe("PLAN mode only: destination calendar ID"),
+          .describe("PLAN mode only: calendar ID for the destination athlete"),
       },
       outputSchema: {
+        athlete_id: calendarAthleteIdSchema,
         mode: z.enum(["WORKOUTS", "PLAN"]),
         scheduled_count: z.number().int(),
         scheduled: z.array(
@@ -840,9 +855,9 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
       },
     },
     async (input) => {
+      const { athlete_id, mode, workouts, plan_id, start_date, start_date_local, default_start_time, calendar_id } = input;
+      const targetId = resolveCalendarAthleteId(client, athlete_id);
       try {
-        const { mode, workouts, plan_id, start_date, start_date_local, default_start_time, calendar_id } = input;
-
         let eventBodies: RecordValue[] = [];
         let sourceWorkoutIds: number[] = [];
 
@@ -870,7 +885,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
 
           // Fetch full workouts before any write
           const fetchedWorkouts = await Promise.all(
-            workouts.map((w) => client.get<RecordValue>(`/athlete/${client.athleteId}/workouts/${w.workout_id}`))
+            workouts.map((w) => getScheduledWorkout(client, w.workout_id))
           );
 
           sourceWorkoutIds = workouts.map((w) => w.workout_id);
@@ -895,6 +910,9 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
 
           // Resolve container and verify PLAN type
           const container = await findContainer(client, plan_id);
+          if (!belongsToLibrary(container, client.athleteId)) {
+            throw new Error(`Plan ${plan_id} does not belong to the configured athlete's library.`);
+          }
           if (container.type !== "PLAN") {
             throw new Error(`Container ${plan_id} is a ${container.type}, not a PLAN.`);
           }
@@ -902,7 +920,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
           // Retrieve workouts list
           const allWorkouts = await client.get<RecordValue[]>(`/athlete/${client.athleteId}/workouts`);
           const planWorkouts = (allWorkouts ?? []).filter(
-            (w) => (!w.athlete_id || w.athlete_id === client.athleteId) && w.folder_id === plan_id
+            (w) => belongsToLibrary(w, client.athleteId) && w.folder_id === plan_id
           );
 
           if (planWorkouts.length === 0) {
@@ -935,7 +953,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
 
           // Fetch full workouts
           const fetchedWorkouts = await Promise.all(
-            planWorkouts.map((w) => client.get<RecordValue>(`/athlete/${client.athleteId}/workouts/${w.id}`))
+            planWorkouts.map((w) => getScheduledWorkout(client, w.id))
           );
 
           sourceWorkoutIds = planWorkouts.map((w) => w.id as number);
@@ -955,7 +973,7 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
         let created: RecordValue[];
         try {
           created = await client.post<RecordValue[]>(
-            `/athlete/${client.athleteId}/events/bulk`,
+            `/athlete/${targetId}/events/bulk`,
             eventBodies,
             {
               upsertOnUid: "false",
@@ -977,12 +995,13 @@ export function registerLibraryTools(server: McpServer, client: IntervalsClient)
         }));
 
         return textResult({
+          ...(athlete_id === undefined ? {} : { athlete_id: targetId }),
           mode,
           scheduled_count: scheduled.length,
           scheduled,
         });
       } catch (error) {
-        return errorResult("scheduling library", error);
+        return errorResult(athlete_id === undefined ? "scheduling library" : `scheduling library for athlete ${targetId}`, error);
       }
     }
   );

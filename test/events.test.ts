@@ -41,6 +41,69 @@ function successfulEventFetch(capture: (body: Record<string, unknown>) => void) 
 describe("event tools", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each([
+    ["get_events", {}, "GET", "/events", [], { events: [], count: 0 }],
+    ["get_event_by_id", { event_id: "e1" }, "GET", "/events/e1", { id: "e1" }, { event: { id: "e1" } }],
+    ["delete_event", { event_id: "e1" }, "DELETE", "/events/e1", undefined, { event_id: "e1", deleted: true }],
+    ["add_or_update_event", { name: "Ride", type: "Ride" }, "POST", "/events", { id: "e1" }, { action: "created", event: { id: "e1" } }],
+    ["add_or_update_event", { event_id: "e1", name: "Ride", type: "Ride" }, "PUT", "/events/e1", { id: "e1" }, { action: "updated", event: { id: "e1" } }],
+  ])("routes %s to the specified calendar with %j", async (tool, input, method, path, response, output) => {
+    const fetchMock = vi.fn((_url: string, _init: RequestInit) => Promise.resolve(
+      response === undefined ? new Response(null, { status: 204 }) : Response.json(response),
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    const server = await createStdioServer("test-key", "i123");
+
+    const result = await callTool(server, tool, { ...input, athlete_id: "i456" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(new URL(url).pathname).toBe(`/api/v1/athlete/i456${path}`);
+    expect(request.method ?? "GET").toBe(method);
+    if (request.body) expect(JSON.parse(String(request.body))).not.toHaveProperty("athlete_id");
+    expect(result.structuredContent).toEqual({ ...output, athlete_id: "i456" });
+    expectTextToMirrorStructuredContent(result as never);
+  });
+
+  it("reports malformed and undeletable IDs within the selected calendar", async () => {
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => Promise.resolve(
+      init.method === "DELETE"
+        ? new Response("Cannot delete event", { status: 403 })
+        : Response.json([{ id: 101 }, { id: "../events/102" }]),
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    const server = await createStdioServer("test-key", "i123");
+
+    const result = await callTool(server, "delete_events_by_date_range", {
+      athlete_id: "i456", start_date: "2026-06-01", end_date: "2026-06-07",
+    });
+
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/api/v1/athlete/i456/events",
+      "/api/v1/athlete/i456/events/101",
+    ]);
+    expect(result.structuredContent).toEqual({
+      athlete_id: "i456",
+      deleted_count: 0,
+      failed_event_ids: expect.arrayContaining(["101", "../events/102"]),
+      truncation_warning: null,
+    });
+  });
+
+  it.each(["..", "bulk-delete"])("rejects reserved event ID %s before sending an update", async (eventId) => {
+    const fetchMock = vi.fn(() => Promise.resolve(Response.json({ id: 123 })));
+    vi.stubGlobal("fetch", fetchMock);
+    const server = await createStdioServer("test-key", "i123");
+
+    const result = await callTool(server, "add_or_update_event", {
+      athlete_id: "i456", event_id: eventId, name: "Ride", type: "Ride",
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("i456");
+  });
+
   it("creates events with extended optional fields and returns structured output", async () => {
     let requestBody = "";
     vi.stubGlobal("fetch", vi.fn().mockImplementation((_url: string, init?: RequestInit) => {

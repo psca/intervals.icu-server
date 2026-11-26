@@ -1291,6 +1291,54 @@ describe("schedule_library helpers", () => {
 describe("schedule_library", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("keeps the configured library as the source of a plan scheduled to another athlete", async () => {
+    const fetchMock = vi.fn((url: string, init: RequestInit) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/v1/athlete/i123/folders") return Promise.resolve(Response.json([folderPlan]));
+      if (path === "/api/v1/athlete/i123/workouts") return Promise.resolve(Response.json([workoutPlan]));
+      if (path === "/api/v1/athlete/i123/workouts/201") return Promise.resolve(Response.json(workoutPlan));
+      if (init.method === "POST") return Promise.resolve(Response.json([{ id: 301 }]));
+      throw new Error(`Unexpected path: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = makeServer("i123");
+
+    const result = await callTool(server, "schedule_library", {
+      athlete_id: "i456", mode: "PLAN", plan_id: 90, start_date: "2026-08-31", calendar_id: 7,
+    });
+
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/api/v1/athlete/i123/folders",
+      "/api/v1/athlete/i123/workouts",
+      "/api/v1/athlete/i123/workouts/201",
+      "/api/v1/athlete/i456/events/bulk",
+    ]);
+    const payload = JSON.parse(String(fetchMock.mock.calls[3][1].body));
+    expect(payload[0]).toMatchObject({ plan_athlete_id: "i123", calendar_id: 7 });
+    expect(payload[0]).not.toHaveProperty("athlete_id");
+    expect(result.structuredContent.athlete_id).toBe("i456");
+  });
+
+  it("rejects a workout explicitly owned by the destination athlete", async () => {
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => Promise.resolve(
+      init.method === "POST" ? Response.json([{ id: 301 }]) : Response.json({ ...workoutRaw, athlete_id: "i456" }),
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    const { server } = makeServer("i123");
+
+    const result = await callTool(server, "schedule_library", {
+      athlete_id: "i456",
+      mode: "WORKOUTS",
+      workouts: [{ workout_id: 11, start_date_local: "2026-08-31T08:00:00" }],
+    });
+
+    expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+      "/api/v1/athlete/i123/workouts/11",
+    ]);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("i456");
+  });
+
   describe("WORKOUTS mode", () => {
     it("fetches full workouts and posts bulk events with upsertOnUid=false and updatePlanApplied=false", async () => {
       let postUrl = "";
