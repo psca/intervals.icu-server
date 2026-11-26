@@ -162,6 +162,7 @@ describe("createStdioServer", () => {
     let noteFirstRead!: () => void;
     const firstRead = new Promise<Response>(resolve => { finishFirstRead = resolve; });
     const firstReadStarted = new Promise<void>(resolve => { noteFirstRead = resolve; });
+    const firstResponse = Response.json([]);
     const fetchMock = vi.fn((_url: string, _request: RequestInit) => Promise.resolve(Response.json([])))
       .mockImplementationOnce(() => {
         noteFirstRead();
@@ -172,9 +173,14 @@ describe("createStdioServer", () => {
     try {
       await connectStdio(client);
       const first = client.callTool({ name: "get_events", arguments: { ...week, athlete_id: "456" } });
-      await firstReadStarted;
+      await Promise.race([
+        firstReadStarted,
+        first.then(result => {
+          throw new Error(`The first calendar call completed before fetching: ${JSON.stringify(result)}`);
+        }),
+      ]);
       const second = await client.callTool({ name: "get_events", arguments: { ...week, athlete_id: "i789" } });
-      finishFirstRead(Response.json([]));
+      finishFirstRead(firstResponse);
       expect((await first).structuredContent).toMatchObject({ athlete_id: "456" });
       expect(second.structuredContent).toMatchObject({ athlete_id: "i789" });
 
@@ -192,6 +198,7 @@ describe("createStdioServer", () => {
         `Basic ${btoa(`API_KEY:${apiKey}`)}`,
       ]));
     } finally {
+      finishFirstRead(firstResponse);
       await client.close();
     }
   });

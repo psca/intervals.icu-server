@@ -202,9 +202,10 @@ inspection before retrying. Planned workouts use `add_or_update_event`.
 `get_events`, `get_event_by_id`, `add_or_update_event`, `delete_event`,
 `delete_events_by_date_range`, and `schedule_library` accept an optional
 `athlete_id`. Omit it to use the configured calendar. To select another
-calendar for one call, supply its known athlete ID as a string of digits with
-an optional `i` prefix. Intervals.icu checks access using your configured API
-key. Access and missing-calendar errors identify the selected athlete.
+calendar for one call, copy its exact athlete ID, including any `i` prefix.
+Bare and prefixed IDs may refer to different athletes. Intervals.icu checks
+access using your configured API key. Access and missing-calendar errors
+identify the selected athlete.
 Successful explicit calls return the selected `athlete_id`, even when the
 calendar is empty.
 

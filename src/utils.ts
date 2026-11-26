@@ -4,7 +4,7 @@ import type { IntervalsClient } from "./client.js";
 export const calendarAthleteIdSchema = z.string()
   .regex(/^i?[0-9]+$/, "Expected an athlete ID with digits and an optional i prefix")
   .optional()
-  .describe("Destination Intervals.icu athlete ID (e.g. i12345 or 12345). Defaults to the configured athlete.");
+  .describe("Copy the exact destination Intervals.icu athlete ID, including any i prefix. Bare and prefixed IDs may refer to different athletes. Defaults to the configured athlete.");
 
 export function resolveCalendarAthleteId(client: IntervalsClient, athlete_id: string | undefined): string {
   return athlete_id ?? client.athleteId;
