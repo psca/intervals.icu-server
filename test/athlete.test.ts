@@ -265,4 +265,90 @@ describe("registerAthleteTools", () => {
       },
     });
   });
+  describe("list_athletes", () => {
+    const roster = [
+      {
+        id: "i123", name: "Coach Self", firstname: "Coach", lastname: "Self", timezone: "Asia/Singapore",
+        icu_permission: "WRITE", icu_tags: [], email: "coach@example.com", icu_api_key: "secret-key",
+      },
+      {
+        id: "i456", name: "Alex Runner", timezone: "Europe/London", icu_permission: "WRITE",
+        icu_tags: ["triathlon"], email: "alex@example.com", icu_api_key: "other-secret", city: "London",
+      },
+      { id: "i789", firstname: "Sam", lastname: "Swimmer", icu_permission: "READ" },
+    ];
+
+    it("lists accessible athletes with only allowlisted fields", async () => {
+      const { client, tools } = makeServerWithClient();
+      client.get.mockResolvedValueOnce(roster);
+
+      const result = await tools.list_athletes.handler({});
+
+      expect(client.get).toHaveBeenCalledWith("/athletes");
+      expectTextToMirrorStructuredContent(result as never);
+      expect((result as { structuredContent: unknown }).structuredContent).toEqual({
+        athletes: [
+          { id: "i123", name: "Coach Self", timezone: "Asia/Singapore", is_self: true, permission: "WRITE", tags: [] },
+          { id: "i456", name: "Alex Runner", timezone: "Europe/London", is_self: false, permission: "WRITE", tags: ["triathlon"] },
+          { id: "i789", name: "Sam Swimmer", timezone: null, is_self: false, permission: "READ", tags: [] },
+        ],
+        count: 3,
+      });
+      const text = (result as { content: { text: string }[] }).content[0]?.text ?? "";
+      expect(text).not.toMatch(/secret|example\.com|"city"|"email"|icu_api_key/);
+    });
+
+    it("filters by case-insensitive name substring", async () => {
+      const { client, tools } = makeServerWithClient();
+      client.get.mockResolvedValueOnce(roster);
+
+      const result = await tools.list_athletes.handler({ name_contains: "  alex " });
+
+      expect((result as { structuredContent: { athletes: { id: string }[]; count: number } }).structuredContent)
+        .toMatchObject({ athletes: [{ id: "i456" }], count: 1 });
+    });
+
+    it("does not treat bare and i-prefixed IDs as the same athlete", async () => {
+      const { client, tools } = makeServerWithClient();
+      client.athleteId = "123";
+      client.get.mockResolvedValueOnce(roster);
+
+      const result = await tools.list_athletes.handler({});
+
+      const athletes = (result as { structuredContent: { athletes: { id: string; is_self: boolean }[] } }).structuredContent.athletes;
+      expect(athletes.some(a => a.is_self)).toBe(false);
+    });
+
+    it("resolves the self alias 0 before marking self", async () => {
+      const { client, tools } = makeServerWithClient();
+      client.athleteId = "0";
+      client.get.mockResolvedValueOnce(roster).mockResolvedValueOnce({ id: "i123" });
+
+      const result = await tools.list_athletes.handler({});
+
+      expect(client.get).toHaveBeenCalledWith("/athlete/0");
+      const athletes = (result as { structuredContent: { athletes: { id: string; is_self: boolean }[] } }).structuredContent.athletes;
+      expect(athletes.filter(a => a.is_self).map(a => a.id)).toEqual(["i123"]);
+    });
+
+    it("skips records without a usable athlete ID", async () => {
+      const { client, tools } = makeServerWithClient();
+      client.get.mockResolvedValueOnce([{ name: "No ID" }, { id: 42, name: "Numeric" }, null, { id: "i456", name: "Alex" }]);
+
+      const result = await tools.list_athletes.handler({});
+
+      const ids = (result as { structuredContent: { athletes: { id: string }[] } }).structuredContent.athletes.map(a => a.id);
+      expect(ids).toEqual(["42", "i456"]);
+    });
+
+    it("returns an error result when the upstream call fails", async () => {
+      const { client, tools } = makeServerWithClient();
+      client.get.mockRejectedValueOnce(new Error("403: Forbidden"));
+
+      const result = await tools.list_athletes.handler({});
+
+      expect(result).toMatchObject({ isError: true });
+      expect((result as { content: { text: string }[] }).content[0]?.text).toContain("403");
+    });
+  });
 });
