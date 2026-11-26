@@ -1,6 +1,6 @@
 # intervals-mcp
 
-An MCP (Model Context Protocol) server for [intervals.icu](https://intervals.icu) training data. Provides 34 tools for accessing, recording, and updating activities, athlete profiles and curves, wellness data, events/workouts, workout library management and scheduling, split-workout reconciliation, weather analysis, and compact athlete-analysis workflows -- designed to be consumed by LLM-powered coaching assistants.
+An MCP (Model Context Protocol) server for [intervals.icu](https://intervals.icu) training data. Provides 35 tools for accessing, recording, and updating activities, athlete profiles and curves, wellness data, events/workouts, workout library management and scheduling, split-workout reconciliation, weather analysis, and compact athlete-analysis workflows -- designed to be consumed by LLM-powered coaching assistants.
 
 Two modes:
 - **Remote managed** -- persistent public endpoint with GitHub and Google OAuth configured, plus per-user intervals.icu credentials
@@ -98,6 +98,7 @@ Use that page to update your intervals.icu athlete ID or API key, or to disconne
 | `get_activity_streams` | Full time-series data (power, HR, etc.) |
 | `get_activity_route` | GPS/route data sampled at regular intervals for route analysis and elevation profiles |
 | `get_activity_weather` | Server-side weather pipeline: GPS + Open-Meteo + headwind/tailwind analysis |
+| `list_athletes` | Athletes your API key can access (yourself plus coached/followed athletes) with the IDs to pass as `athlete_id` |
 | `get_athlete_profile` | Athlete profile, thresholds, zones, and baseline settings |
 | `search_activities` | Search activities by name or tag |
 | `get_power_curves` | Peak power curves over a date range |
@@ -208,6 +209,16 @@ access using your configured API key. Access and missing-calendar errors
 identify the selected athlete.
 Successful explicit calls return the selected `athlete_id`, even when the
 calendar is empty.
+
+To find IDs, call `list_athletes`. It returns each accessible athlete's `id`,
+`name`, `timezone`, `is_self`, raw Intervals.icu `permission`, and `tags`, and
+accepts an optional `name_contains` filter. Other profile fields (including
+email and API key) are never returned. A followed athlete may not allow
+calendar writes.
+
+```json
+{ "name": "list_athletes", "arguments": { "name_contains": "alex" } }
+```
 
 Read the same week from the configured calendar and a coached athlete's calendar
 by calling `get_events` twice.

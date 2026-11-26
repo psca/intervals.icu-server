@@ -212,7 +212,80 @@ const athleteProfileSchema = {
   shoes: z.array(genericObjectSchema),
 };
 
+const ATHLETE_ID_PATTERN = /^i?[0-9]+$/;
+
+const accessibleAthleteSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  timezone: z.string().nullable(),
+  is_self: z.boolean(),
+  permission: z.string().nullable(),
+  tags: z.array(z.string()),
+});
+
+type AccessibleAthlete = z.infer<typeof accessibleAthleteSchema>;
+
+function normalizeAthleteId(value: unknown): string | null {
+  const id = typeof value === "number" && Number.isSafeInteger(value) ? String(value) : value;
+  return typeof id === "string" && ATHLETE_ID_PATTERN.test(id) ? id : null;
+}
+
+/** Project an upstream athlete record onto an allowlist; the raw record carries API keys and contact details. */
+function toAccessibleAthlete(record: unknown, selfId: string): AccessibleAthlete | null {
+  if (!record || typeof record !== "object") return null;
+  const athlete = record as AthleteRecord;
+  const id = normalizeAthleteId(athlete.id);
+  if (!id) return null;
+  const fullName = [athlete.firstname, athlete.lastname].filter(v => typeof v === "string" && v.trim()).join(" ").trim();
+  const name = typeof athlete.name === "string" && athlete.name.trim() ? athlete.name.trim() : fullName || null;
+  return {
+    id,
+    name,
+    timezone: typeof athlete.timezone === "string" && athlete.timezone ? athlete.timezone : null,
+    // Exact match: bare and i-prefixed IDs can identify different athletes.
+    is_self: id === selfId,
+    permission: typeof athlete.icu_permission === "string" && athlete.icu_permission ? athlete.icu_permission : null,
+    tags: Array.isArray(athlete.icu_tags) ? athlete.icu_tags.filter((t): t is string => typeof t === "string") : [],
+  };
+}
+
+async function resolveSelfAthleteId(client: IntervalsClient): Promise<string> {
+  if (client.athleteId !== "0") return client.athleteId;
+  const athlete = await client.get<AthleteRecord>("/athlete/0");
+  return normalizeAthleteId(athlete?.id) ?? "0";
+}
+
 export function registerAthleteTools(server: McpServer, client: IntervalsClient): void {
+  server.registerTool(
+    "list_athletes",
+    {
+      description:
+        "List the athletes this API key can access, including the configured athlete (is_self) and athletes the user coaches or follows. " +
+        "Call this to find the athlete_id for calendar tools (get_events, get_event_by_id, add_or_update_event, delete_event, " +
+        "delete_events_by_date_range, schedule_library) when working on another athlete's calendar. Pass id exactly as returned. " +
+        "permission is the raw Intervals.icu access level; a followed athlete may not allow calendar writes.",
+      inputSchema: {
+        name_contains: z.string().optional().describe("Optional case-insensitive substring to match against athlete names"),
+      },
+      outputSchema: {
+        athletes: z.array(accessibleAthleteSchema),
+        count: z.number().int(),
+      },
+    },
+    async ({ name_contains }) => {
+      return withAthleteToolResult("listing athletes", async () => {
+        const records = await client.get<unknown[]>("/athletes");
+        const selfId = await resolveSelfAthleteId(client);
+        const needle = name_contains?.trim().toLowerCase();
+        const athletes = (Array.isArray(records) ? records : [])
+          .map(record => toAccessibleAthlete(record, selfId))
+          .filter((athlete): athlete is AccessibleAthlete => athlete !== null)
+          .filter(athlete => !needle || (athlete.name ?? "").toLowerCase().includes(needle));
+        return textResult({ athletes, count: athletes.length });
+      });
+    }
+  );
+
   server.registerTool(
     "get_athlete_profile",
     {

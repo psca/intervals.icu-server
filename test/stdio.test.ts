@@ -52,6 +52,7 @@ const expectedToolNames = [
   "get_training_readiness",
   "get_weekly_snapshot",
   "get_wellness_data",
+  "list_athletes",
   "preview_activity_intervals",
   "preview_split_workout_reconciliation",
   "reconcile_split_workout",
@@ -91,7 +92,7 @@ describe.each([
   { entryPoint: "stdio", connect: connectStdio },
   { entryPoint: "Worker", connect: connectWorker },
 ])("$entryPoint MCP tools", ({ connect }) => {
-  it("lists the 34 existing tools with exactly six optional calendar athlete inputs", async () => {
+  it("lists the 35 tools with exactly six optional calendar athlete inputs", async () => {
     const client = new Client({ name: "test", version: "1.0.0" });
     try {
       await connect(client);
